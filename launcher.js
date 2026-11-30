@@ -673,16 +673,13 @@ function startReadinessWatch(run, port) {
 /**
  * Stop one run's whole process tree.
  *
- * Both platforms need the grandchildren, not just the shell: `npm run dev` spawns
- * `node`, and signalling only the shell orphans it.
- *
- * - Windows: `taskkill /T` walks the tree, which must happen while the shell is
- *   still alive (killing the shell first — what `child.kill()` does — loses the walk).
- * - POSIX: the child is spawned `detached`, so it leads its own process group and
- *   signalling the negative pid reaches the shell and everything it started.
- *   SIGTERM first, SIGKILL if it is still there after a grace period.
+ * Both platforms need the grandchildren, not just the shell: `pnpm run dev` walks through
+ * several `cmd` shims before it reaches the server. A job object only covers what existed
+ * when it was assigned — job membership is inherited at creation — so a shell that spawned
+ * its tree during the keeper's cold start is not fully inside it. That is why the kill is
+ * followed by a check against a snapshot instead of being trusted.
  * @param {object} run the run to terminate.
- * @returns {Promise<void>} settles when the kill was attempted.
+ * @returns {Promise<{ clean: boolean, survivors: Array<number> }>} whether anything lived.
  */
 async function terminate(run) {
   const child = run.child
@@ -695,38 +692,127 @@ async function terminate(run) {
   run.child = null
   run.endedAt = Date.now()
   appendLog(run.log, '\n[launcher] stopped\n')
-  // The job object is the only thing that reaches a process which detached itself; when it
-  // answers, the whole tree is already gone and walking one would be guesswork.
-  if (typeof pid === 'number' && await keeper.release(pid)) {
-    run.orphan = false
-    return
-  }
-  if (child === null && typeof pid !== 'number') return
-  if (process.platform === 'win32') {
-    if (typeof pid !== 'number') {
-      try {
-        child?.kill()
-      } catch {
-        // Already gone: nothing left to signal.
-      }
-      return
-    }
-    await new Promise((resolve) => {
-      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => { resolve() })
-    })
-    return
-  }
   if (typeof pid !== 'number') {
     try {
-      child?.kill('SIGTERM')
+      child?.kill()
     } catch {
       // Already gone.
     }
-    return
+    return { clean: true, survivors: [] }
   }
-  signalTree(pid, child, 'SIGTERM')
-  const escalation = setTimeout(() => { signalTree(pid, child, 'SIGKILL') }, 4000)
-  if (typeof escalation.unref === 'function') escalation.unref()
+  // Read the tree before killing: once the shell dies its children are re-parented and
+  // nothing can find them by parent again.
+  const family = await processTree(pid)
+  const jailed = await keeper.release(pid)
+  if (process.platform === 'win32') {
+    await new Promise((resolve) => {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => { resolve() })
+    })
+  } else {
+    signalTree(pid, child, 'SIGTERM')
+    await new Promise((resolve) => { setTimeout(resolve, 400) })
+    signalTree(pid, child, 'SIGKILL')
+  }
+  let survivors = survivorsOf(family)
+  if (survivors.length > 0) {
+    for (const one of survivors) await killPid(one)
+    await new Promise((resolve) => { setTimeout(resolve, 250) })
+    survivors = survivorsOf(family)
+  }
+  if (survivors.length > 0) {
+    appendLog(run.log, `\n[launcher] still running after kill: ${survivors.join(', ')}\n`)
+  } else if (jailed) {
+    run.orphan = false
+  }
+  return { clean: survivors.length === 0, survivors }
+}
+
+/**
+ * Every process under one pid, that pid included.
+ * @param {number} root the pid to start from.
+ * @returns {Promise<Array<number>>} the tree, root first; just the root when unreadable.
+ */
+async function processTree(root) {
+  if (!Number.isInteger(root) || root <= 0) return []
+  const table = await processTable()
+  if (table === null) return [root]
+  const children = new Map()
+  for (const [pid, parent] of table) {
+    if (!children.has(parent)) children.set(parent, [])
+    children.get(parent).push(pid)
+  }
+  const out = [root]
+  for (let index = 0; index < out.length; index += 1) {
+    for (const child of children.get(out[index]) ?? []) out.push(child)
+  }
+  return out
+}
+
+/**
+ * Pid and parent for every process on the machine.
+ * @returns {Promise<Array<[number, number]> | null>} the pairs, or null when unreadable.
+ */
+function processTable() {
+  const command = process.platform === 'win32'
+    ? {
+      file: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-Command',
+        'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress'],
+      parse: (stdout) => {
+        const parsed = JSON.parse(stdout)
+        return (Array.isArray(parsed) ? parsed : [parsed])
+          .map((row) => [Number(row.ProcessId), Number(row.ParentProcessId)])
+      },
+    }
+    : {
+      file: 'ps',
+      args: ['-A', '-o', 'pid=,ppid='],
+      parse: (stdout) => String(stdout).trim().split('\n')
+        .map((line) => line.trim().split(/\s+/).map(Number))
+        .filter((pair) => pair.length === 2 && Number.isFinite(pair[0]) && Number.isFinite(pair[1])),
+    }
+  return new Promise((resolve) => {
+    execFile(command.file, command.args, { windowsHide: true, timeout: 15000, maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout) => {
+        if (error !== null) {
+          resolve(null)
+          return
+        }
+        try {
+          resolve(command.parse(String(stdout)))
+        } catch {
+          resolve(null)
+        }
+      })
+  })
+}
+
+/**
+ * Which of these pids are still running.
+ * @param {Array<number>} family the pids to check.
+ * @returns {Array<number>} the survivors, in the order given.
+ */
+function survivorsOf(family) {
+  return family.filter((pid) => pid !== process.pid && isPidAlive(pid))
+}
+
+/**
+ * Kill one pid without a tree walk, for the descendants a tree kill did not reach.
+ * @param {number} pid the process id.
+ * @returns {Promise<void>} settles when the attempt was made.
+ */
+function killPid(pid) {
+  if (process.platform === 'win32') {
+    return new Promise((resolve) => {
+      execFile('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true }, () => { resolve() })
+    })
+  }
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    // Already gone.
+  }
+  return Promise.resolve()
 }
 
 /**
@@ -1398,7 +1484,9 @@ export async function adoptRuns() {
     })
     appendLog(runs.get(entry.id).log, `[launcher] adopted pid ${pid} from before this host started\n`)
     // Jailing it now makes it ours again: one stop, and it dies with the next host too.
-    void keeper.jail(pid)
+    // An adopted tree already exists, so every process in it is assigned by hand — a job
+    // assigned after the fact would hold the root and nothing else.
+    void processTree(pid).then((family) => keeper.jail(pid, family.slice(1)))
     kept.push(record)
     adopted += 1
   }
@@ -1782,12 +1870,36 @@ export async function stopEntry(input, context) {
     return { ok: false, code: 'not-running', message: 'that launcher is not running' }
   }
   const port = run.port
-  await terminate(run)
-  forgetRunRecord(id)
+  const outcome = await terminate(run)
+  if (!outcome.clean) {
+    // Something survived the kill. Saying "stopped" here would be the exact lie this bug
+    // was made of, so the row stays — and stays stoppable — and the record stays on disk
+    // so the next start can adopt whatever is left.
+    run.orphan = true
+    run.stopped = false
+    run.endedAt = null
+    run.pid = outcome.survivors[0] ?? run.pid
+    const entry = readEntries().find((candidate) => candidate.id === id)
+    if (entry !== undefined) rememberRunRecord(entry, run)
+    return {
+      ok: false,
+      code: 'still-running',
+      message: `还有 ${outcome.survivors.length} 个进程没退出（pid ${outcome.survivors.slice(0, 4).join(', ')}），端口 ${port ?? '—'} 可能仍被占用；这一条已保留，可以再点一次「停止」`,
+      state: context === undefined ? undefined : await readLauncherState(context),
+    }
+  }
   // Forget the run entirely: a stopped entry reports no url, port, output, or Node
   // version — only what is stored on the entry itself.
   runs.delete(id)
-  if (typeof port === 'number') await waitForPortRelease(port, 3000)
+  forgetRunRecord(id)
+  if (typeof port === 'number' && !await waitForPortRelease(port, 3000)) {
+    return {
+      ok: false,
+      code: 'port-busy',
+      message: `进程已结束，但端口 ${port} 仍被占用 —— 占着它的可能是别的程序`,
+      state: context === undefined ? undefined : await readLauncherState(context),
+    }
+  }
   return context === undefined
     ? { ok: true }
     : { ok: true, state: await readLauncherState(context) }
@@ -1862,6 +1974,19 @@ function forgetAllRunRecords() {
   }).catch(() => {
     // A stale record is dropped by the next reconcile anyway.
   })
+}
+
+/**
+ * Start the job keeper ahead of the first run.
+ *
+ * Its first start compiles a C# helper (~0.6 s on a warm machine, longer on a cold one).
+ * A shell like `pnpm run dev` builds its whole shim chain faster than that, and job
+ * membership is inherited at creation — so starting the keeper when the plugin mounts is
+ * what keeps the first run's tree inside the job. The answer is not awaited by anyone.
+ * @returns {void}
+ */
+export function warmKeeper() {
+  void keeper.warm()
 }
 
 /**

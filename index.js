@@ -22,6 +22,7 @@
 import {
   adoptRuns, disposeKeeper, inspectProject, migrateEntries, probePort, readLauncherState, readNodeCache, readRunLog,
   refreshAllEntries, rememberNodeCache, removeEntry, saveEntry, setBatchEnabled, startEntry, stopAll, stopEntry,
+  warmKeeper,
 } from './launcher.js'
 import {
   currentLinkedVersion, describeState, installedVersions, installInfo, installVersion, readReleases, readState,
@@ -419,6 +420,9 @@ export function apply(ctx, config) {
   // Stamping entries written before snapshots existed is a write, so it happens once
   // here rather than inside the GET that reads the list.
   ctx.effect(() => {
+    // The keeper's first start compiles a C# helper; warming it here closes the window in
+    // which a shell could build its process tree before the job exists.
+    warmKeeper()
     void migrateEntries(launcher()).catch(() => 0)
     // Runs from before this host started: a crash leaves processes with no pipes attached.
     // Adoption gives the panel a row it can stop instead of a dead port it cannot explain.

@@ -69,7 +69,7 @@ JSON（实测 3 ms），不会遍历项目目录，也不会反复调用 `git`�
 | | Windows | macOS / Linux |
 | --- | --- | --- |
 | 面板、表格、编辑、批量启动 | ✅ | ✅ |
-| 启动 / 停止（整棵进程树） | job object（`KILL_ON_JOB_CLOSE`），失败退回 `taskkill /PID … /T /F` | 子进程自成进程组，`SIGTERM` → `SIGKILL` |
+| 启动 / 停止（整棵进程树） | job object（挂载时预热，`KILL_ON_JOB_CLOSE`）+ `taskkill /T` + 逐 pid 补杀 + **复查** | 进程组信号 + 逐 pid 补杀 + 复查 |
 | 宿主崩溃后 | 进程随 job 一起死；万一没死，重启后按 pid + 命令行认领，可停 | 只记录不认领（无 job object），重启后按 pid + 命令行认领 |
 | 按项目锁定 Node | nvm-windows 目录 | nvm / fnm / volta / asdf 的 `bin` 进该子进程 `PATH` |
 | 全机器切换 Node | ✅ `nvm use` | ❌ 版本属于 shell（`nvm alias default` / `fnm default`） |

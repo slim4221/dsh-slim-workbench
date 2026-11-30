@@ -54,11 +54,18 @@ Not a promise — a test:
 - It kills only processes it started
 - It writes one file: `~/.dsh/slim-workbench/launchers.json`
 
-## 🧯 Stopping reaches the whole tree, and a crash is recoverable
+## 🧯 Stopping reaches the whole tree — and checks
 
-On Windows every run goes into a job object (`KILL_ON_JOB_CLOSE`): a grandchild that detached itself
-through `start /b` is still inside it, and if this host dies the tree dies with it. When the job cannot
-be created it falls back to `taskkill /T`; POSIX uses process groups.
+`pnpm run dev` reaches the server through several `cmd` shims. A job object only collects what
+is created after it is assigned, so the keeper is warmed when the plugin mounts: that way the first
+run's whole tree lands inside the job, and if this host dies the tree dies with it.
+
+Stop does not send one signal and hope. It writes down the tree's pids **before** killing (once the
+parent is gone its children are re-parented and cannot be found again), releases the job, runs
+`taskkill /T`, **kills whatever survived one pid at a time**, and then looks again. If anything is
+still alive it says so and keeps the row — stoppable — rather than claiming a stop that did not
+happen; if the processes are gone but something else holds the port, that is said separately. POSIX
+does the same with a process-group signal plus a per-pid sweep.
 
 Should a process outlive the host anyway (a platform without job objects, say), the next start adopts
 it when **the pid is alive and its command line still matches**, marks the row *adopted*, and one Stop

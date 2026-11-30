@@ -1740,6 +1740,11 @@ window.__ModuleLoader__.load({
             setData({ status: 'ready', payload: outcome.state, error: null })
             if (kind === 'remove') setRemoveTarget(null)
           } else {
+            // A stop can fail with a tree that outlived it; the Host still sends the list,
+            // so the row tells the truth about what is running while the banner explains.
+            if (outcome?.state !== undefined && outcome?.state !== null) {
+              setData({ status: 'ready', payload: outcome.state, error: null })
+            }
             setNotice({ kind: 'error', text: String(outcome?.message ?? '') })
           }
         } catch (error) {

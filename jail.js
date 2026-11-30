@@ -94,14 +94,25 @@ public static class SlimJail {
     Marshal.StructureToPtr(limits, block, false);
     SetInformationJobObject(job, 9, block, (uint)size);
     Marshal.FreeHGlobal(block);
+    if (!Assign(job, pid)) { CloseHandle(job); return IntPtr.Zero; }
+    return job;
+  }
+
+  /**
+   * Put one already-running process into the job.
+   *
+   * Membership is inherited at creation, so a process that exists before the assignment
+   * is not in the job: a shell that has already spawned its children needs each of them
+   * assigned explicitly, or TerminateJobObject reaches the shell alone.
+   */
+  public static bool Assign(IntPtr job, int pid) {
     // 0x1F0FFF = PROCESS_ALL_ACCESS; fall back to the rights assignment actually needs.
     IntPtr process = OpenProcess(0x1F0FFF, false, pid);
     if (process == IntPtr.Zero) process = OpenProcess(0x0120 | 0x0400 | 0x0008, false, pid);
-    if (process == IntPtr.Zero) { CloseHandle(job); return IntPtr.Zero; }
+    if (process == IntPtr.Zero) return false;
     bool assigned = AssignProcessToJobObject(job, process);
     CloseHandle(process);
-    if (!assigned) { CloseHandle(job); return IntPtr.Zero; }
-    return job;
+    return assigned;
   }
 }
 '@
@@ -121,7 +132,13 @@ while ($true) {
       'jail' {
         $handle = [SlimJail]::Create([int]$message.pid)
         if ($handle -eq [IntPtr]::Zero) { $out.WriteLine('{"op":"jail","ok":false}') }
-        else { $jobs[$key] = $handle; $out.WriteLine('{"op":"jail","ok":true}') }
+        else {
+          # The tree already exists by the time this runs, and job membership is inherited
+          # at creation, so every current descendant is assigned explicitly.
+          foreach ($extra in $message.pids) { [SlimJail]::Assign($handle, [int]$extra) | Out-Null }
+          $jobs[$key] = $handle
+          $out.WriteLine('{"op":"jail","ok":true}')
+        }
       }
       'release' {
         $found = $jobs.ContainsKey($key)
@@ -311,14 +328,28 @@ export class JobKeeper {
   }
 
   /**
-   * Put a process and its future descendants into a job.
+   * Put a process and its current descendants into a job.
    * @param {number} pid the process id.
+   * @param {Array<number>} [pids] descendants that already exist, to assign explicitly.
    * @returns {Promise<boolean>} whether it is jailed.
    */
-  async jail(pid) {
+  async jail(pid, pids = []) {
     if (!this.usable || !Number.isInteger(pid)) return false
     if (!await this.#ensure()) return false
-    return this.#send({ op: 'jail', pid })
+    return this.#send({ op: 'jail', pid, pids })
+  }
+
+  /**
+   * Start the keeper ahead of the first run.
+   *
+   * Its first start compiles a C# helper, which takes long enough that a shell can spawn
+   * its whole tree before the job exists. Warming it when the plugin mounts closes that
+   * window; the caller ignores the answer.
+   * @returns {Promise<boolean>} whether it is ready.
+   */
+  warm() {
+    if (!this.usable) return Promise.resolve(false)
+    return this.#ensure()
   }
 
   /**
