@@ -1707,15 +1707,7 @@ window.__ModuleLoader__.load({
        */
       const statusText = (entry) => {
         if (entry.status === 'running') {
-          if (entry.phase === 'ready') return t('launchPhaseReady')
-          // A big project can take ten seconds to answer on its port (Vite has to build
-          // and pre-bundle first). Saying how long we have waited is what keeps that from
-          // looking like a start that never happened; the panel re-reads every 2.5s, so the
-          // number moves without a timer of its own.
-          const since = typeof entry.startedAt === 'number' ? Math.round((Date.now() - entry.startedAt) / 1000) : null
-          return since !== null && since >= 3
-            ? `${t('launchPhaseStarting')} ${since}s`
-            : t('launchPhaseStarting')
+          return entry.phase === 'ready' ? t('launchPhaseReady') : t('launchPhaseStarting')
         }
         if (entry.status === 'exited') {
           return entry.code === null || entry.code === undefined
