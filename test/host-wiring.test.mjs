@@ -177,7 +177,7 @@ test('a saved entry comes back with its command and snapshot', async () => {
   assert.equal(saved.payload.ok, true)
   const [entry] = saved.payload.state.entries
   assert.equal(entry.name, 'demo-web')
-  assert.equal(entry.command, 'pnpm run dev')
+  assert.equal(entry.command, 'pnpm dev')
   assert.equal(entry.status, 'stopped')
   assert.equal(entry.port, 5173)
   assert.equal(entry.priority, 2)
@@ -309,7 +309,7 @@ test('the same folder may be added twice, for two scripts of one repo', async ()
   const names = admin.payload.state.entries.map((entry) => entry.name).sort()
   assert.deepEqual(names, ['mono-admin', 'mono-web'], 'one directory, two entries')
   const commands = admin.payload.state.entries.map((entry) => entry.command).sort()
-  assert.deepEqual(commands, ['pnpm run admin', 'pnpm run web'], 'each entry keeps its own script')
+  assert.deepEqual(commands, ['pnpm admin', 'pnpm web'], 'each entry keeps its own script')
 })
 
 test('a corrupt data file is treated as empty, not as a crash', async () => {

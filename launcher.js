@@ -462,9 +462,40 @@ function commandOf(entry) {
       const goal = entry.goal ?? BUILDER_GOALS[entry.builder] ?? ''
       return `${buildProgramOf(entry)} ${goal}`
     }
-    if (entry.pm !== null && entry.script !== null) return `${entry.pm} run ${entry.script}`
+    if (entry.pm !== null && entry.script !== null) {
+      return `${entry.pm} ${needsRun(entry.pm, entry.script) ? 'run ' : ''}${entry.script}`
+    }
   }
   return entry.customCommand ?? ''
+}
+
+/**
+ * Commands a package manager answers to itself, so a script of that name needs `run`.
+ *
+ * `pnpm dev` is shorthand for `pnpm run dev`, but `pnpm install` installs dependencies
+ * instead — a project with a script called `install` would run the wrong thing entirely.
+ */
+const PM_BUILTINS = new Set([
+  'add', 'audit', 'bin', 'config', 'create', 'dedupe', 'deploy', 'dlx', 'doctor', 'env', 'exec',
+  'fetch', 'help', 'import', 'init', 'install', 'i', 'licenses', 'link', 'list', 'ln', 'ls',
+  'outdated', 'pack', 'patch', 'prune', 'publish', 'rb', 'rebuild', 'recursive', 'remove', 'rm',
+  'root', 'run', 'run-script', 'server', 'setup', 'store', 'un', 'undeprecate', 'uninstall',
+  'unlink', 'up', 'update', 'upgrade', 'view', 'why', 'whoami',
+])
+
+/**
+ * Whether a script has to be run through an explicit `run`.
+ *
+ * npm has no shorthand (`npm dev` is an error) and `bun run` is what its own docs use; pnpm
+ * and yarn take the script name directly, which is also what people type by hand — unless the
+ * name is one of the manager's own commands, where the shorthand would run that instead.
+ * @param {string} pm the package manager.
+ * @param {string} script the script name.
+ * @returns {boolean} true when `run ` belongs in the command.
+ */
+function needsRun(pm, script) {
+  if (pm === 'npm' || pm === 'bun') return true
+  return PM_BUILTINS.has(script)
 }
 
 /**

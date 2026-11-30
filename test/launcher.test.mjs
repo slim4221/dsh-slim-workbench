@@ -123,7 +123,17 @@ test('logTail keeps the last non-empty line, logLines keeps the shape', () => {
 })
 
 test('commandOf composes the command the user chose', () => {
-  assert.equal(internals.commandOf({ kind: 'script', stack: 'frontend', pm: 'pnpm', script: 'dev:slim.dev' }), 'pnpm run dev:slim.dev')
+  // pnpm and yarn take the script name directly — that is what a person types by hand.
+  assert.equal(internals.commandOf({ kind: 'script', stack: 'frontend', pm: 'pnpm', script: 'dev:slim.dev' }), 'pnpm dev:slim.dev')
+  assert.equal(internals.commandOf({ kind: 'script', stack: 'frontend', pm: 'yarn', script: 'dev' }), 'yarn dev')
+  // npm has no shorthand, and bun's own documentation writes `bun run`.
+  assert.equal(internals.commandOf({ kind: 'script', stack: 'frontend', pm: 'npm', script: 'dev' }), 'npm run dev')
+  assert.equal(internals.commandOf({ kind: 'script', stack: 'frontend', pm: 'bun', script: 'dev' }), 'bun run dev')
+  // A script named like a command of the manager's own keeps `run`: `pnpm install` would
+  // install dependencies instead of running the script.
+  assert.equal(internals.commandOf({ kind: 'script', stack: 'frontend', pm: 'pnpm', script: 'install' }), 'pnpm run install')
+  assert.equal(internals.commandOf({ kind: 'script', stack: 'frontend', pm: 'pnpm', script: 'add' }), 'pnpm run add')
+  assert.equal(internals.commandOf({ kind: 'script', stack: 'frontend', pm: 'pnpm', script: 'test' }), 'pnpm test')
   assert.equal(internals.commandOf({ kind: 'custom', stack: 'frontend', customCommand: 'pnpm --filter web dev' }), 'pnpm --filter web dev')
   assert.equal(internals.commandOf({ kind: 'custom', stack: 'backend', customCommand: 'mvn -q spring-boot:run' }), 'mvn -q spring-boot:run')
   // A script entry with no package manager or script never silently runs something else.

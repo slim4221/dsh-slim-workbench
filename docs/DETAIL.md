@@ -23,7 +23,9 @@ only; it does not re-fetch the release index.
 ### 🖥️ Frontend projects
 
 Pick a folder → it reads that folder once and offers every `scripts` entry → **you** choose the package
-manager and the script (neither is preselected; a lockfile is a hint, never applied for you).
+manager and the script (neither is preselected; a lockfile is a hint, never applied for you). The command
+follows the manager's own habit — `pnpm dev`, `yarn dev`, `npm run dev`; npm has no shorthand, and a script
+whose name is one of pnpm's or yarn's own commands (say `install`) keeps the explicit `run`.
 When the port answers the row says *ready* and gives the LAN address to hand to a phone or a colleague.
 Pin a Node version per entry — that affects this launch only, never your global `nvm use` — and a port.
 **Batch start** runs in parallel by default; the second mode starts them one at a time, each after the
@@ -56,7 +58,7 @@ Not a promise — a test:
 
 ## 🧯 Stopping reaches the whole tree — and checks
 
-`pnpm run dev` reaches the server through several `cmd` shims. A job object only collects what
+`pnpm dev` reaches the server through several `cmd` shims. A job object only collects what
 is created after it is assigned, so the keeper is warmed when the plugin mounts: that way the first
 run's whole tree lands inside the job, and if this host dies the tree dies with it.
 

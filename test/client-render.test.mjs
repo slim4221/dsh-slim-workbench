@@ -213,7 +213,7 @@ test('an entry row draws its command, state, and actions', () => {
         priority: 2,
         batchEnabled: true,
         projectPath: 'D:\\work\\demo',
-        command: 'pnpm run dev',
+        command: 'pnpm dev',
         status: 'running',
         phase: 'ready',
         runPort: 5173,
@@ -230,7 +230,7 @@ test('an entry row draws its command, state, and actions', () => {
   const tree = renderPanel()
   const text = textsOf(tree)
   assert.ok(text.includes('demo-web'))
-  assert.ok(text.includes('pnpm run dev'))
+  assert.ok(text.includes('pnpm dev'))
   assert.ok(text.includes('192.168.1.10:5173'))
   // The stored priority is no longer drawn on the row (the field and its control stay).
   assert.equal(
