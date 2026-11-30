@@ -28,6 +28,9 @@ follows the manager's own habit — `pnpm dev`, `yarn dev`, `npm run dev`; npm h
 whose name is one of pnpm's or yarn's own commands (say `install`) keeps the explicit `run`.
 When the port answers the row says *ready* and gives the LAN address to hand to a phone or a colleague.
 Pin a Node version per entry — that affects this launch only, never your global `nvm use` — and a port.
+A busy port is never a refusal: a dev server that can move takes the next one, and the row shows the
+port it actually answers on (the port you filled in is what it expects; a project that cannot move
+fails, and the reason is in the row's output).
 **Batch start** runs in parallel by default; the second mode starts them one at a time, each after the
 previous one answers on its port, in list order, for projects that must come up in sequence.
 The same folder may be added more than once: one entry per script of a monorepo, because script, port,
@@ -66,8 +69,7 @@ Stop does not send one signal and hope. It writes down the tree's pids **before*
 parent is gone its children are re-parented and cannot be found again), releases the job, runs
 `taskkill /T`, **kills whatever survived one pid at a time**, and then looks again. If anything is
 still alive it says so and keeps the row — stoppable — rather than claiming a stop that did not
-happen; if the processes are gone but something else holds the port, that is said separately. POSIX
-does the same with a process-group signal plus a per-pid sweep.
+happen. POSIX does the same with a process-group signal plus a per-pid sweep.
 
 Should a process outlive the host anyway (a platform without job objects, say), the next start adopts
 it when **the pid is alive and its command line still matches**, marks the row *adopted*, and one Stop

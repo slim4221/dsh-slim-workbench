@@ -89,7 +89,7 @@ test('every route the browser calls is registered', () => {
   const expected = [
     'state', 'releases', 'use', 'install', 'uninstall',
     'launch/state', 'launch/save', 'launch/remove', 'launch/start', 'launch/stop',
-    'launch/inspect', 'launch/probe', 'launch/refresh-all', 'launch/batch-enabled', 'launch/log',
+    'launch/inspect', 'launch/refresh-all', 'launch/batch-enabled', 'launch/log',
   ].map((suffix) => `/slim-workbench/${suffix}`)
   assert.deepEqual([...routes.keys()].sort(), expected.sort())
 })

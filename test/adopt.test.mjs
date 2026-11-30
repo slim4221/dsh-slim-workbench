@@ -16,7 +16,7 @@ process.env.DSH_HOME = home
 mkdirSync(join(home, 'slim-workbench'), { recursive: true })
 
 const {
-  adoptRuns, readLauncherState, saveEntry, stopEntry, disposeKeeper,
+  adoptRuns, readLauncherState, saveEntry, startEntry, stopEntry, disposeKeeper,
 } = await import('../launcher.js')
 
 const context = { defaultProjectPath: home }
@@ -160,6 +160,39 @@ test('stopping a run whose process already vanished kills nothing else', { timeo
   assert.equal(stopped.ok, true, 'a run whose process is gone is simply stopped')
   assert.ok(alive(sentinel.pid), 'the unrelated process was left alone')
   try { sentinel.kill('SIGKILL') } catch { /* already gone */ }
+})
+
+test('a run another window started is adopted, not started twice', { timeout: 30000 }, async () => {
+  const project = join(home, 'project4')
+  mkdirSync(project, { recursive: true })
+  const saved = await saveEntry({
+    name: 'dup-web',
+    projectPath: project,
+    stack: 'frontend',
+    kind: 'custom',
+    customCommand: 'node -e sleep',
+    port: null,
+  }, context)
+  assert.equal(saved.ok, true)
+  const id = saved.state.entries[0].id
+
+  // Stands in for "the other window's server": alive, and its command line matches the record.
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true })
+  other.on('exit', () => {})
+  other.unref()
+  assert.ok(await waitFor(() => alive(other.pid)), 'the other run is up')
+  // `saveEntry` queues its write; recording a run before that lands would be overwritten by it.
+  await new Promise((resolve) => { setTimeout(resolve, 200) })
+  storeRuns([{ id, name: 'dup-web', pid: other.pid, startedAt: Date.now(), port: null, command: 'node -e sleep' }])
+  assert.equal(JSON.parse(readFileSync(join(home, 'slim-workbench', 'launchers.json'), 'utf8')).runs.length, 1,
+    'the record is on disk before the start is attempted')
+
+  const outcome = await startEntry({ id }, context)
+  assert.equal(outcome.ok, false, 'a duplicate start is refused')
+  assert.equal(outcome.code, 'already-running')
+  // Leave no state behind for the tests that follow: the adopted run is stopped properly.
+  const stopped = await stopEntry({ id }, context)
+  assert.equal(stopped.ok, true, 'the adopted run is the one that gets stopped')
 })
 
 test('a record whose process is gone, or is a different program, is dropped', { timeout: 40000 }, async () => {

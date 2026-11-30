@@ -48,7 +48,6 @@ window.__ModuleLoader__.load({
       launchRefreshAll: 'slim-workbench/launch/refresh-all',
       launchBatchEnabled: 'slim-workbench/launch/batch-enabled',
       launchInspect: 'slim-workbench/launch/inspect',
-      launchProbe: 'slim-workbench/launch/probe',
       launchLog: 'slim-workbench/launch/log',
     }
 

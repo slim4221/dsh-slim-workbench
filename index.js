@@ -20,7 +20,7 @@
  */
 
 import {
-  adoptRuns, disposeKeeper, inspectProject, migrateEntries, probePort, readLauncherState, readNodeCache, readRunLog,
+  adoptRuns, disposeKeeper, inspectProject, migrateEntries, readLauncherState, readNodeCache, readRunLog,
   refreshAllEntries, rememberNodeCache, removeEntry, saveEntry, setBatchEnabled, startEntry, stopAll, stopEntry,
   warmKeeper,
 } from './launcher.js'
@@ -43,7 +43,6 @@ const ROUTE_LAUNCH_REMOVE = '/slim-workbench/launch/remove'
 const ROUTE_LAUNCH_START = '/slim-workbench/launch/start'
 const ROUTE_LAUNCH_STOP = '/slim-workbench/launch/stop'
 const ROUTE_LAUNCH_INSPECT = '/slim-workbench/launch/inspect'
-const ROUTE_LAUNCH_PROBE = '/slim-workbench/launch/probe'
 const ROUTE_LAUNCH_REFRESH_ALL = '/slim-workbench/launch/refresh-all'
 const ROUTE_LAUNCH_BATCH_ENABLED = '/slim-workbench/launch/batch-enabled'
 const ROUTE_LAUNCH_LOG = '/slim-workbench/launch/log'
@@ -578,13 +577,6 @@ export function apply(ctx, config) {
       // never shows the script list of five minutes ago.
       fresh: queryParam(request, 'fresh') === '1',
     }))
-    getRoute(ROUTE_LAUNCH_PROBE, async (request) => {
-      const port = Number.parseInt(String(queryParam(request, 'port') ?? ''), 10)
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        return { ok: false, code: 'invalid-port', message: 'port must be 1-65535' }
-      }
-      return { ok: true, port, inUse: await probePort(port) }
-    })
     getRoute(ROUTE_LAUNCH_LOG, async (request) => {
       const id = queryId(request)
       if (id === undefined) return { ok: false, code: 'invalid-id', message: 'id is required' }

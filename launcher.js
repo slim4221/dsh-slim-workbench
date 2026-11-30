@@ -499,6 +499,30 @@ function needsRun(pm, script) {
 }
 
 /**
+ * Find a program the way the shell would, without asking the shell.
+ *
+ * Windows resolves an extension-less name through PATHEXT, so `npm` is `npm.cmd`: looking
+ * for the bare name would report a working tool as missing.
+ * @param {string} name the program name, without an extension.
+ * @param {string} searchPath the PATH value to search.
+ * @param {object} env the environment that names PATHEXT.
+ * @returns {string | null} the resolved path, or null.
+ */
+function findProgram(name, searchPath, env) {
+  const extensions = process.platform === 'win32'
+    ? String(env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter((one) => one !== '')
+    : ['']
+  for (const directory of String(searchPath ?? '').split(path.delimiter)) {
+    if (directory === '') continue
+    for (const extension of extensions) {
+      const candidate = path.join(directory, `${name}${extension}`)
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return null
+}
+
+/**
  * The Maven/Gradle program one backend entry runs.
  *
  * A project's own wrapper wins only when it is complete: a half-copied `mvnw` fails
@@ -1732,6 +1756,8 @@ export function removeEntry(input, context) {
  */
 function onOutput(run, text) {
   appendLog(run.log, text)
+  // A project that finds its port taken moves to the next one and says so in its own output;
+  // the port it settles on is what readiness and the row use.
   if (run.readyAt !== null) return
   const detected = detectPort(text)
   if (detected !== null && detected !== run.port) {
@@ -1755,6 +1781,20 @@ export async function startEntry(input, context) {
   if (isRunLive(current)) {
     return { ok: false, code: 'already-running', message: `"${entry.name}" is already running` }
   }
+  // A second window, or a host that has not adopted yet, would otherwise start a duplicate
+  // server for the same entry — and duplicates are exactly what makes ports climb. The
+  // record on disk is the only place both processes can see each other.
+  const stored = (readDocument().runs ?? []).find((one) => one.id === id)
+  if (stored !== undefined && typeof stored.pid === 'number' && isPidAlive(stored.pid)) {
+    await adoptRuns()
+    if (isRunLive(runs.get(id))) {
+      return {
+        ok: false,
+        code: 'already-running',
+        message: `"${entry.name}" 已经在跑（pid ${stored.pid}，可能是另一个窗口或上一次运行留下的）：先点「停止」，或刷新面板接管它`,
+      }
+    }
+  }
   if (!isDirectory(entry.projectPath)) {
     return { ok: false, code: 'missing-directory', message: `the directory does not exist: ${entry.projectPath}` }
   }
@@ -1768,9 +1808,8 @@ export async function startEntry(input, context) {
     && entry.script !== null && !facts.scripts.some((candidate) => candidate.name === entry.script)) {
     return { ok: false, code: 'script-missing', message: `package.json 里没有脚本 ${entry.script}，请重新选择` }
   }
-  if (entry.port !== null && await probePort(entry.port)) {
-    return { ok: false, code: 'port-in-use', message: `端口 ${entry.port} 已被占用：换端口或先停掉占用者` }
-  }
+  // A busy port is not a refusal: a dev server that can move takes the next one by itself,
+  // and the port it settles on is learned from its output (see `onOutput`).
 
   const env = { ...process.env }
   // A Spring profile travels as an environment variable, so the same setting works
@@ -1796,6 +1835,25 @@ export async function startEntry(input, context) {
           code: 'node-missing',
           message: `锁定版本 v${entry.nodeVersion} 没装在这台机器上：先安装它，或改回跟随工作台`,
         }
+      }
+    }
+  }
+
+  // A pinned version prepends its own directory to PATH, and a half-installed version holds
+  // nothing but node.exe in it — which makes `npm` vanish from the whole command. That used
+  // to reach the user as a bare "not recognized"; ask before spawning instead.
+  if (entry.kind === 'script' && entry.stack === 'frontend' && entry.pm !== null) {
+    const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
+    if (findProgram(entry.pm, env[pathKey], env) === null) {
+      const where = nodeDirectory === null
+        ? '这台机器的 PATH 里找不到它'
+        : `锁定的 v${entry.nodeVersion} 目录里没有它（${nodeDirectory}），PATH 上也找不到`
+      return {
+        ok: false,
+        code: 'tool-missing',
+        message: nodeDirectory === null
+          ? `${where} ${entry.pm}：先安装它，或把这一条改成别的包管理器`
+          : `${where} ${entry.pm} —— 这个 Node 版本装得不完整（nvm 里可能只有 node.exe）：重装该版本，或把这一条改成跟随工作台`,
       }
     }
   }
@@ -1889,25 +1947,6 @@ export async function startEntry(input, context) {
 }
 
 /**
- * Wait until nothing answers on one port any more.
- *
- * A kill is asynchronous: `taskkill` and a process group signal both return before
- * the listening socket is gone. Waiting here means "stopped" in the panel is true
- * when it is shown, not a second later.
- * @param {number} port the port the run used.
- * @param {number} budget how long to wait, in milliseconds.
- * @returns {Promise<boolean>} whether the port came free.
- */
-async function waitForPortRelease(port, budget) {
-  const deadline = Date.now() + budget
-  while (Date.now() < deadline) {
-    if (!await probePort(port)) return true
-    await new Promise((resolve) => { setTimeout(resolve, 150) })
-  }
-  return !await probePort(port)
-}
-
-/**
  * Stop one entry's process tree.
  * @param {unknown} input the request body: `{ id }`.
  * @param {{ defaultProjectPath: string, node?: object }} [context] host-supplied facts.
@@ -1943,14 +1982,6 @@ export async function stopEntry(input, context) {
   // version — only what is stored on the entry itself.
   runs.delete(id)
   forgetRunRecord(id)
-  if (typeof port === 'number' && !await waitForPortRelease(port, 3000)) {
-    return {
-      ok: false,
-      code: 'port-busy',
-      message: `进程已结束，但端口 ${port} 仍被占用 —— 占着它的可能是别的程序`,
-      state: context === undefined ? undefined : await readLauncherState(context),
-    }
-  }
   return context === undefined
     ? { ok: true }
     : { ok: true, state: await readLauncherState(context) }
@@ -2062,6 +2093,7 @@ export const internals = {
   buildProgramOf,
   commandOf,
   detectPort,
+  findProgram,
   inspectBackend,
   logLines,
   logTail,
