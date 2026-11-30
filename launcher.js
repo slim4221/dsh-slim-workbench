@@ -79,6 +79,14 @@ const READY_TIMEOUT_BACKEND_MS = 5 * 60 * 1000
 /** Connect timeout for one port probe: a listening socket answers instantly. */
 const PROBE_TIMEOUT_MS = 400
 
+/**
+ * How much output is kept while looking for a dev server's port.
+ *
+ * One announcement is short, but it can arrive split across two pipe chunks, so the scan
+ * reads a small window of the raw text instead of the chunk on its own.
+ */
+const SCAN_TAIL = 512
+
 /** Project facts are re-read at most this often per directory. */
 const PROJECT_CACHE_MS = 5000
 
@@ -633,15 +641,25 @@ function lanAddress() {
 
 /**
  * Find the port a dev server announced in its own output.
+ *
+ * The text is read the way a terminal prints it: dev servers colour these lines, and vite
+ * bolds the port itself (`http://localhost:\u001b[1m5173\u001b[22m/`). Windows turns colour
+ * on for every process, piped or not, so a raw read finds `localhost:` and its digits with
+ * escapes in between and matches nothing — the row then sits at "starting" with no link.
+ *
+ * The latest announcement wins: a server whose port is taken prints the one it moved to
+ * after the first, and probing the stale port would report ready for somebody else.
  * @param {string} text output so far.
  * @returns {number | null} the port, if one is recognizable.
  */
 function detectPort(text) {
-  const withScheme = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{2,5})/i.exec(text)
-  if (withScheme !== null) return normalizePort(withScheme[1])
-  const bare = /\blocalhost:(\d{2,5})\b/i.exec(text)
-  if (bare !== null) return normalizePort(bare[1])
-  return null
+  const plain = stripAnsi(text)
+  const latest = (pattern) => {
+    const found = [...plain.matchAll(pattern)].at(-1)
+    return found === undefined ? null : normalizePort(found[1])
+  }
+  return latest(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{2,5})/gi)
+    ?? latest(/\blocalhost:(\d{2,5})\b/gi)
 }
 
 /**
@@ -1766,7 +1784,10 @@ function onOutput(run, text) {
   // A project that finds its port taken moves to the next one and says so in its own output;
   // the port it settles on is what readiness and the row use.
   if (run.readyAt !== null) return
-  const detected = detectPort(text)
+  // Read from a small window instead of the chunk alone: a URL split across two pipe chunks
+  // holds no port in either half.
+  run.scanWindow = ((run.scanWindow ?? '') + text).slice(-SCAN_TAIL)
+  const detected = detectPort(run.scanWindow)
   if (detected !== null && detected !== run.port) {
     run.port = detected
     startReadinessWatch(run, detected)

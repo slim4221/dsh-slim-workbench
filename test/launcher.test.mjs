@@ -108,6 +108,19 @@ test('detectPort reads the announcements a dev server prints', () => {
   assert.equal(internals.detectPort('nothing here'), null)
 })
 
+test('detectPort reads a coloured announcement, and the latest one wins', () => {
+  // vite prints the port in bold, so the escapes sit between the colon and the digits; on
+  // Windows those escapes are in the captured output even through a pipe.
+  assert.equal(internals.detectPort('  ➜  Local:   \u001b[36mhttp://localhost:\u001b[1m5173\u001b[22m/\u001b[39m'), 5173)
+  assert.equal(internals.detectPort('\u001b[32mready\u001b[39m on \u001b[36mhttp://127.0.0.1:\u001b[1m8080\u001b[22m'), 8080)
+  // A server whose first port was taken says so afterwards: the port it settled on is the
+  // one worth probing, and the stale one may now belong to something else.
+  assert.equal(
+    internals.detectPort('Port 5173 is in use, trying another one...\n  ➜  Local: http://localhost:5174/'),
+    5174,
+  )
+})
+
 test('stripAnsi drops colour and control sequences', () => {
   assert.equal(internals.stripAnsi('\u001b[32mready\u001b[39m'), 'ready')
   assert.equal(internals.stripAnsi('\u001b]0;title\u0007text'), 'text')
