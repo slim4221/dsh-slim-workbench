@@ -195,6 +195,38 @@ test('a run another window started is adopted, not started twice', { timeout: 30
   assert.equal(stopped.ok, true, 'the adopted run is the one that gets stopped')
 })
 
+test('adoption never replaces a run this process is already tracking', { timeout: 40000 }, async () => {
+  const project = join(home, 'project5')
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'p', scripts: {} }), 'utf8')
+  const saved = await saveEntry({
+    name: 'live-web',
+    projectPath: project,
+    stack: 'frontend',
+    kind: 'custom',
+    customCommand: 'node -e "setInterval(() => {}, 1000)"',
+    port: null,
+  }, context)
+  const id = saved.state.entries[0].id
+  const started = await startEntry({ id }, context)
+  assert.equal(started.ok, true)
+  const before = (await readLauncherState(context)).entries[0]
+  assert.equal(typeof before.startedAt, 'number')
+
+  // The record on disk describes the same run, with a different start time: adopting it
+  // would swap in a handle-less run and lose the output stream, which is what left a live
+  // server stuck on "starting" with no port.
+  storeRuns([{ id, name: 'live-web', pid: before.pid ?? 0, startedAt: before.startedAt - 5000, port: null, command: 'node -e run' }])
+  const result = await adoptRuns()
+  assert.equal(result.adopted, 0, 'a tracked run is not adopted again')
+  const after = (await readLauncherState(context)).entries[0]
+  assert.equal(after.status, 'running')
+  assert.equal(after.startedAt, before.startedAt, 'the run keeps its identity')
+
+  const stopped = await stopEntry({ id }, context)
+  assert.equal(stopped.ok, true)
+})
+
 test('a record whose process is gone, or is a different program, is dropped', { timeout: 40000 }, async () => {
   const project = join(home, 'project2')
   mkdirSync(project, { recursive: true })

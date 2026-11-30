@@ -1519,6 +1519,13 @@ export async function adoptRuns() {
   let adopted = 0
   let dropped = 0
   for (const record of records) {
+    const tracked = runs.get(record.id)
+    if (isRunLive(tracked)) {
+      // This process already runs it — with a child handle, its output pipes, and the port
+      // it learned. Adopting would replace that with a handle-less run: the row would go
+      // back to "starting" with no port and never recover, because the pipes are gone.
+      continue
+    }
     const entry = entries.find((candidate) => candidate.id === record.id)
     const pid = Number(record.pid)
     if (entry === undefined || !isPidAlive(pid)) {
