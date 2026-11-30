@@ -126,6 +126,42 @@ test('an adopted run is still running, and one stop kills it', { timeout: 40000 
   assert.equal(after.entries[0].status, 'stopped')
 })
 
+test('stopping a run whose process already vanished kills nothing else', { timeout: 40000 }, async () => {
+  const project = join(home, 'project3')
+  mkdirSync(project, { recursive: true })
+  const saved = await saveEntry({
+    name: 'gone-web',
+    projectPath: project,
+    stack: 'frontend',
+    kind: 'custom',
+    customCommand: 'node -e sleep',
+    port: null,
+  }, context)
+  assert.equal(saved.ok, true)
+  const id = saved.state.entries[0].id
+
+  const gone = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true })
+  gone.on('exit', () => {})
+  gone.unref()
+  // A process this run never started: stopping the run must not reach it.
+  const sentinel = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true })
+  sentinel.on('exit', () => {})
+  sentinel.unref()
+  assert.ok(await waitFor(() => alive(gone.pid) && alive(sentinel.pid)), 'both processes are running')
+
+  storeRuns([{ id, name: 'gone-web', pid: gone.pid, startedAt: Date.now(), port: null, command: 'node -e sleep' }])
+  assert.deepEqual(await adoptRuns(), { adopted: 1, dropped: 0 })
+
+  // The run's process disappears on its own — the state a reused pid starts from.
+  gone.kill('SIGKILL')
+  assert.ok(await waitFor(() => !alive(gone.pid)), 'the run process is gone')
+
+  const stopped = await stopEntry({ id }, context)
+  assert.equal(stopped.ok, true, 'a run whose process is gone is simply stopped')
+  assert.ok(alive(sentinel.pid), 'the unrelated process was left alone')
+  try { sentinel.kill('SIGKILL') } catch { /* already gone */ }
+})
+
 test('a record whose process is gone, or is a different program, is dropped', { timeout: 40000 }, async () => {
   const project = join(home, 'project2')
   mkdirSync(project, { recursive: true })

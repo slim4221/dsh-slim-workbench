@@ -700,6 +700,17 @@ async function terminate(run) {
     }
     return { clean: true, survivors: [] }
   }
+  // An adopted run has only a pid, and a pid can be reused. Before touching it, ask whether
+  // the process answering to it is still the one recorded; if it is not, our run is already
+  // gone and killing would hit a stranger.
+  if (run.orphan === true && typeof run.command === 'string' && run.command !== '') {
+    const current = await processCommandLine(pid)
+    const token = run.command.trim().split(/\s+/)[0]
+    if (current === null || !current.includes(token)) {
+      appendLog(run.log, `\n[launcher] pid ${pid} is no longer "${token}": nothing of ours to stop\n`)
+      return { clean: true, survivors: [] }
+    }
+  }
   // Read the tree before killing: once the shell dies its children are re-parented and
   // nothing can find them by parent again.
   const family = await processTree(pid)
@@ -816,28 +827,32 @@ function killPid(pid) {
 }
 
 /**
- * Signal a run's process group, falling back to its pid.
+ * Signal a run's processes.
  *
- * A child we spawned leads its own group, so the group signal reaches everything it
- * started. An adopted run has no handle and may not lead a group, in which case the pid
- * itself is what is left to signal.
+ * The group signal is used **only** for a child this host spawned itself: it is spawned
+ * `detached`, so its group id is its pid and `-pid` reaches exactly its own tree. For an
+ * adopted run there is no handle and no such guarantee — its group id may be another
+ * session's — so the pid is signalled directly. Killing the wrong process tree is worse
+ * than leaving a straggler behind, which the caller's survivor sweep then handles.
  * @param {number} pid the run's pid.
  * @param {import('node:child_process').ChildProcess | null} child the handle, when we have one.
  * @param {NodeJS.Signals} signal the signal to send.
  * @returns {void}
  */
 function signalTree(pid, child, signal) {
-  try {
-    process.kill(-pid, signal)
-    return
-  } catch {
-    // Not a group leader: try the handle, then the pid on its own.
-  }
-  try {
-    child?.kill(signal)
-    if (child !== null) return
-  } catch {
-    // No usable handle.
+  if (child !== null) {
+    try {
+      process.kill(-pid, signal)
+      return
+    } catch {
+      // Not a group leader after all: fall through to the handle.
+    }
+    try {
+      child.kill(signal)
+      return
+    } catch {
+      // No usable handle.
+    }
   }
   try {
     process.kill(pid, signal)
@@ -1469,6 +1484,9 @@ export async function adoptRuns() {
       child: null,
       pid,
       orphan: true,
+      // Kept so a stop can ask "is this still our command?" before signalling a pid that
+      // may have been reused since this record was written.
+      command: typeof record.command === 'string' ? record.command : commandOf(entry),
       startedAt: typeof record.startedAt === 'number' ? record.startedAt : Date.now(),
       endedAt: null,
       code: null,
@@ -1754,6 +1772,8 @@ export async function startEntry(input, context) {
   const run = {
     child: null,
     pid: null,
+    // Recorded with the run so a stop can tell our command from a later owner of the pid.
+    command,
     startedAt: Date.now(),
     endedAt: null,
     code: null,
