@@ -89,7 +89,7 @@ test('every route the browser calls is registered', () => {
   const expected = [
     'state', 'releases', 'use', 'install', 'uninstall',
     'launch/state', 'launch/save', 'launch/remove', 'launch/start', 'launch/stop',
-    'launch/inspect', 'launch/refresh-all', 'launch/batch-enabled', 'launch/log',
+    'launch/inspect', 'launch/refresh-all', 'launch/batch-enabled', 'launch/reorder', 'launch/log',
   ].map((suffix) => `/slim-workbench/${suffix}`)
   assert.deepEqual([...routes.keys()].sort(), expected.sort())
 })
@@ -310,6 +310,59 @@ test('the same folder may be added twice, for two scripts of one repo', async ()
   assert.deepEqual(names, ['mono-admin', 'mono-web'], 'one directory, two entries')
   const commands = admin.payload.state.entries.map((entry) => entry.command).sort()
   assert.deepEqual(commands, ['pnpm admin', 'pnpm web'], 'each entry keeps its own script')
+})
+
+test('reordering moves the named rows and keeps the rest in their slots', async () => {
+  // The mono test above left two frontend rows; a backend row added after them shares the
+  // same entries list, so a frontend drag must not carry it along.
+  const api = path.join(home, 'api')
+  mkdirSync(api, { recursive: true })
+  const added = await call('/slim-workbench/launch/save', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'api',
+      projectPath: api,
+      stack: 'backend',
+      kind: 'custom',
+      customCommand: 'mvn spring-boot:run',
+    }),
+  })
+  assert.equal(added.payload.ok, true)
+  const post = (ids) => call('/slim-workbench/launch/reorder', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  })
+  const names = (state) => state.entries.map((entry) => entry.name)
+  assert.deepEqual(names(added.payload.state), ['mono-web', 'mono-admin', 'api'], 'rows are stored in the order they were added')
+
+  // Dragging the second frontend row above the first: the ids are that pane's rows only.
+  const frontend = added.payload.state.entries
+    .filter((entry) => entry.stack === 'frontend')
+    .map((entry) => entry.id)
+  const moved = await post([frontend[1], frontend[0]])
+  assert.equal(moved.payload.ok, true)
+  assert.deepEqual(names(moved.payload.state), ['mono-admin', 'mono-web', 'api'], 'the dragged rows swap; the backend row keeps its slot')
+
+  // The file itself holds the new order: a restart, or the next read, sees the same list.
+  const stored = JSON.parse(readFileSync(path.join(home, 'slim-workbench', 'launchers.json'), 'utf8'))
+  assert.deepEqual(stored.entries.map((entry) => entry.name), ['mono-admin', 'mono-web', 'api'])
+
+  // Refusals: an unknown id, a repeat, an empty list, and a body that is not a list.
+  assert.equal((await post(['nope'])).payload.code, 'unknown-entry')
+  assert.equal((await post([frontend[0], frontend[0]])).payload.code, 'duplicate-id')
+  assert.equal((await post([])).payload.code, 'invalid-ids')
+  const notList = await call('/slim-workbench/launch/reorder', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ids: 'mono-web' }),
+  })
+  assert.equal(notList.payload.code, 'invalid-ids')
+
+  // A refused reorder writes nothing: the stored list is the one the last good move left.
+  const afterRefusals = JSON.parse(readFileSync(path.join(home, 'slim-workbench', 'launchers.json'), 'utf8'))
+  assert.deepEqual(afterRefusals.entries.map((entry) => entry.name), ['mono-admin', 'mono-web', 'api'])
 })
 
 test('a corrupt data file is treated as empty, not as a crash', async () => {

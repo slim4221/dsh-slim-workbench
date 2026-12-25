@@ -47,6 +47,7 @@ window.__ModuleLoader__.load({
       launchRemove: 'slim-workbench/launch/remove',
       launchRefreshAll: 'slim-workbench/launch/refresh-all',
       launchBatchEnabled: 'slim-workbench/launch/batch-enabled',
+      launchReorder: 'slim-workbench/launch/reorder',
       launchInspect: 'slim-workbench/launch/inspect',
       launchLog: 'slim-workbench/launch/log',
     }
@@ -159,6 +160,8 @@ window.__ModuleLoader__.load({
       launchLoadFailed: 'The launcher list could not be read.',
       launchStored: 'Stored in {path}',
       launchNote: 'Commands run through your shell in their own directory and keep running while the panel is closed. Stop kills the whole process tree, and the plugin stops every run when it unloads.',
+      launchGripLabel: 'Reorder',
+      launchDragHint: 'Drag to reorder, or focus this handle and press ↑/↓. The list order is also the order a serial batch start follows.',
       launchScriptLabel: 'Script',
       launchScriptPlaceholder: 'Select a script…',
       launchScriptCustom: 'Custom command…',
@@ -345,6 +348,8 @@ window.__ModuleLoader__.load({
       launchLoadFailed: '无法读取启动项。',
       launchStored: '存放在 {path}',
       launchNote: '命令用你的 shell 在各自目录下运行，关掉面板也不会停；点停止会杀掉整棵进程树，插件被卸载时也会停掉所有运行中的进程。',
+      launchGripLabel: '调整顺序',
+      launchDragHint: '拖动调整顺序，也可以聚焦这个把手后按 ↑/↓；逐个批量启动的顺序同样是列表顺序。',
       launchScriptLabel: '启动脚本',
       launchScriptPlaceholder: '请选择脚本…',
       launchScriptCustom: '自定义命令…',
@@ -411,7 +416,7 @@ window.__ModuleLoader__.load({
       batchModeParallel: '同时启动',
       batchModeSerial: '逐个启动',
       batchParallelHint: '选中的条目立刻全部启动，各自等自己的端口应答；有依赖的项目可能在前者就绪前报连接错误。',
-      batchSerialHint: '上一条端口就绪后才启动下一条，按列表顺序（创建先后）—— 需要按顺序起的项目（例如 SSO）把它建在前面。',
+      batchSerialHint: '上一条端口就绪后才启动下一条，按列表顺序 —— 需要按顺序起的项目（例如 SSO）把它拖到前面。',
       batchFailedSome: '有启动项端口未就绪；已经起来的继续运行。',
       batchStart: '开始启动',
       batchStarting: '启动中…',
@@ -600,6 +605,22 @@ window.__ModuleLoader__.load({
 .lch-table th:nth-child(8), .lch-table td:nth-child(8) { right: 0; box-shadow: -1px 0 0 0 var(--dsw-alias-border-l1); }
 .lch-table thead th:nth-child(1), .lch-table thead th:nth-child(8) { top: 0; z-index: 3; }
 .lch-cell-name { overflow: hidden; font-size: 13.5px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.lch-namecell { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.lch-namecell > .lch-cell-name { min-width: 0; }
+/* The drag handle: a six-dot grip drawn in CSS, so it reads the same in every font. */
+.lch-grip { flex: none; box-sizing: border-box; width: 14px; height: 20px; border-radius: 4px; cursor: grab;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); opacity: 0.55;
+  background-image: radial-gradient(circle, currentColor 1.1px, transparent 1.3px); background-size: 6px 6px; background-position: 1px 1px; background-repeat: repeat; }
+@media (hover: hover) {
+  .lch-grip:hover { opacity: 1; background-color: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); }
+}
+.lch-grip:active { cursor: grabbing; }
+.lch-grip:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-brand-primary)); outline-offset: 1px; }
+/* While dragging: the row in hand fades, and the row it would drop onto draws the line. */
+.lch-trow[data-dragging="true"] > td { opacity: 0.45; }
+.lch-trow[data-drop] > td { background-image: linear-gradient(var(--dsw-alias-brand-primary), var(--dsw-alias-brand-primary)); background-repeat: no-repeat; background-size: 100% 2px; }
+.lch-trow[data-drop="before"] > td { background-position: top; }
+.lch-trow[data-drop="after"] > td { background-position: bottom; }
 .lch-cell-cwd { overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 11.5px; color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); text-overflow: ellipsis; white-space: nowrap; }
 .lch-cell-state { display: flex; flex-direction: column; gap: 6px; }
 .lch-cell-mono { overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; color: var(--dsw-alias-label-secondary); text-overflow: ellipsis; white-space: nowrap; }
@@ -1408,6 +1429,9 @@ window.__ModuleLoader__.load({
       const [batchRun, setBatchRun] = React.useState(null)
       const batchCancel = React.useRef(false)
       const fieldRef = React.useRef(null)
+      // The row being dragged and the row it would drop onto: `{ id, overId, after }`.
+      // Null while nothing is being dragged, which is also when no row draws a drop line.
+      const [drag, setDrag] = React.useState(null)
 
       // Read the run's output, and keep re-reading it while that run is alive: a dev
       // server's useful lines arrive after the panel has already drawn the table.
@@ -2232,9 +2256,90 @@ window.__ModuleLoader__.load({
             ? t('launchColFollow')
             : `v${entry.nodeVersion}`
         return h(React.Fragment, { key: entry.id },
-          h('tr', { className: 'lch-trow', 'data-state': entry.status },
+          h('tr', {
+            className: 'lch-trow',
+            'data-state': entry.status,
+            'data-dragging': drag !== null && drag.id === entry.id ? 'true' : undefined,
+            'data-drop': drag !== null && drag.id !== entry.id && drag.overId === entry.id
+              ? (drag.after ? 'after' : 'before')
+              : undefined,
+            // Drop targets are the rows themselves: the pointer's half of a row decides
+            // whether the dragged row lands above it or below it.
+            onDragOver: (event) => {
+              if (drag === null || drag.id === entry.id) return
+              event.preventDefault()
+              if (event.dataTransfer !== undefined && event.dataTransfer !== null) event.dataTransfer.dropEffect = 'move'
+              const after = dropAfter(event, drag.after === true)
+              setDrag((current) => {
+                if (current === null || current.id !== drag.id) return current
+                if (current.overId === entry.id && current.after === after) return current
+                return { ...current, overId: entry.id, after }
+              })
+            },
+            onDragLeave: (event) => {
+              // Moving between the cells of one row is not leaving the row.
+              const next = event.relatedTarget
+              if (next !== null && next !== undefined && typeof event.currentTarget.contains === 'function'
+                && event.currentTarget.contains(next)) return
+              setDrag((current) => (current !== null && current.overId === entry.id
+                ? { ...current, overId: null }
+                : current))
+            },
+            onDrop: (event) => {
+              if (drag === null || drag.id === entry.id) return
+              event.preventDefault()
+              const ids = orderedEntries().map((one) => one.id)
+              const next = movedIds(ids, drag.id, entry.id, dropAfter(event, drag.after === true))
+              setDrag(null)
+              if (next !== ids) persistOrder(next).catch(() => {})
+            },
+          },
             h('td', null,
-              h('span', { className: 'lch-cell-name', title: entry.name }, entry.name),
+              h('div', { className: 'lch-namecell' },
+                // The handle is its own control: the row text stays selectable, and a
+                // keyboard user can move the row without a pointer (↑/↓ while focused).
+                h('span', {
+                  className: 'lch-grip',
+                  role: 'button',
+                  tabIndex: 0,
+                  draggable: !locked,
+                  title: t('launchDragHint'),
+                  'aria-label': `${t('launchGripLabel')} ${entry.name}`,
+                  onDragStart: (event) => {
+                    if (locked) {
+                      event.preventDefault()
+                      return
+                    }
+                    const transfer = event.dataTransfer
+                    if (transfer !== undefined && transfer !== null) {
+                      try {
+                        transfer.effectAllowed = 'move'
+                        transfer.setData('text/plain', entry.id)
+                      } catch {
+                        // The id is only a courtesy to other drop targets; the state carries it.
+                      }
+                      // The ghost is the whole row, not the little handle.
+                      const row = typeof event.currentTarget?.closest === 'function'
+                        ? event.currentTarget.closest('tr')
+                        : null
+                      if (row !== null && row !== undefined && typeof transfer.setDragImage === 'function') {
+                        try { transfer.setDragImage(row, 24, 12) } catch { /* the default ghost is fine */ }
+                      }
+                    }
+                    setDrag({ id: entry.id, overId: null, after: false })
+                  },
+                  onDragEnd: () => { setDrag(null) },
+                  onKeyDown: (event) => {
+                    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+                    if (locked) return
+                    event.preventDefault()
+                    const ids = orderedEntries().map((one) => one.id)
+                    const next = movedBy(ids, entry.id, event.key === 'ArrowUp' ? -1 : 1)
+                    if (next !== ids) persistOrder(next).catch(() => {})
+                  },
+                }),
+                h('span', { className: 'lch-cell-name', title: entry.name }, entry.name),
+              ),
             ),
             h('td', { className: 'lch-cell-cwd', title: entry.projectPath }, entry.projectPath),
             h('td', null,
@@ -2335,15 +2440,122 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Entries in start order: creation order.
+       * Entries in list order: the order the rows are drawn in, which is the order the
+       * user dragged them into (stored as the `entries` order in launchers.json).
        *
-       * `priority` is stored, editable, and shown on the row, but nothing consumes it yet:
-       * the order is simply what was added first. When it does get a rule, the values are
-       * already there.
+       * The batch dialog and a serial start read the same list, so moving a row up also
+       * makes it start earlier. `priority` is still stored and editable, with nothing
+       * consuming it yet.
        * @returns {Array<object>} the ordered entries.
        */
       function orderedEntries() {
-        return [...entries].sort((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0))
+        return [...entries]
+      }
+
+      /**
+       * Whether a drag is in the lower half of the row it is over.
+       *
+       * Dropping on the upper half puts the dragged row above that row, the lower half
+       * below it. Without a measurable row box the last decision stands.
+       * @param {object} event the drag event, carrying `clientY` and the row as currentTarget.
+       * @param {boolean} fallback the answer when the row cannot be measured.
+       * @returns {boolean} true for below.
+       */
+      function dropAfter(event, fallback) {
+        const node = event?.currentTarget
+        if (node === null || node === undefined || typeof node.getBoundingClientRect !== 'function') return fallback
+        const rect = node.getBoundingClientRect()
+        if (rect === null || rect === undefined || typeof rect.height !== 'number' || typeof event.clientY !== 'number') return fallback
+        return event.clientY > rect.top + rect.height / 2
+      }
+
+      /**
+       * The list order after moving one row onto another.
+       *
+       * `ids` is every row of this pane, in the order shown. The dragged row is placed
+       * above or below the row it was dropped on; dropping it where it already is
+       * answers the very same array, which the caller reads as "nothing to write".
+       * @param {Array<string>} ids the current order.
+       * @param {string} moving the row being dragged.
+       * @param {string} target the row it is dropped on.
+       * @param {boolean} after whether the drop was on the lower half of the target.
+       * @returns {Array<string>} the new order.
+       */
+      function movedIds(ids, moving, target, after) {
+        const rest = ids.filter((id) => id !== moving)
+        const at = rest.indexOf(target)
+        if (at === -1) return ids
+        const insert = at + (after === true ? 1 : 0)
+        const next = [...rest.slice(0, insert), moving, ...rest.slice(insert)]
+        return next.every((id, index) => id === ids[index]) ? ids : next
+      }
+
+      /**
+       * The list order after nudging one row up or down with the arrow keys.
+       * @param {Array<string>} ids the current order.
+       * @param {string} moving the row being moved.
+       * @param {number} step -1 for up, +1 for down.
+       * @returns {Array<string>} the new order, or `ids` itself at the edge.
+       */
+      function movedBy(ids, moving, step) {
+        const at = ids.indexOf(moving)
+        const to = at + step
+        if (at === -1 || to < 0 || to >= ids.length) return ids
+        const next = [...ids]
+        next.splice(at, 1)
+        next.splice(to, 0, moving)
+        return next
+      }
+
+      /**
+       * Save one new row order.
+       *
+       * The rows are reordered on screen first so a dropped row lands where it was
+       * dropped without waiting for the round trip; a refusal or a failed request puts
+       * the Host's own list back. A heading such as the batch dialog reads the same
+       * list, so the visible order is the new start order the moment the row lands.
+       * @param {Array<string>} ids every row id of this pane, in the new order.
+       * @returns {Promise<void>} settles when the Host answered.
+       */
+      const persistOrder = async (ids) => {
+        setPending({ kind: 'reorder', id: null })
+        setNotice(null)
+        setData((current) => {
+          const stored = current?.payload?.entries
+          if (!Array.isArray(stored)) return current
+          const moving = new Set(ids)
+          const byId = new Map(stored.map((entry) => [entry.id, entry]))
+          let cursor = 0
+          return {
+            ...current,
+            payload: {
+              ...current.payload,
+              entries: stored.map((entry) => {
+                if (!moving.has(entry.id)) return entry
+                const moved = byId.get(ids[cursor])
+                cursor += 1
+                return moved ?? entry
+              }),
+            },
+          }
+        })
+        try {
+          const outcome = await readJson(ROUTES.launchReorder, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ ids }),
+          })
+          if (outcome?.ok === true) {
+            setData({ status: 'ready', payload: outcome.state, error: null })
+          } else {
+            setNotice({ kind: 'error', text: String(outcome?.message ?? '') })
+            setToken((value) => value + 1)
+          }
+        } catch (error) {
+          setNotice({ kind: 'error', text: String(error?.message ?? error) })
+          setToken((value) => value + 1)
+        }
+        setPending(null)
       }
 
       /**

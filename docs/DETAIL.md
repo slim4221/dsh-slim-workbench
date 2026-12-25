@@ -33,6 +33,8 @@ port it actually answers on (the port you filled in is what it expects; a projec
 fails, and the reason is in the row's output).
 **Batch start** runs in parallel by default; the second mode starts them one at a time, each after the
 previous one answers on its port, in list order, for projects that must come up in sequence.
+The list order is the `entries` order in `launchers.json`: **drag the handle left of a row's name**
+(or focus it and press ↑/↓) to move a row; the batch dialog and a serial start follow the same order.
 The same folder may be added more than once: one entry per script of a monorepo, because script, port,
 and Node version are per entry. A row shows two actions (start/stop, edit); output and delete live
 under **More**.
@@ -112,8 +114,8 @@ panel reads one JSON file, so it is instant and never calls `git`.
 - Logs live in memory only (a 64 KB ring buffer per run, colour codes stripped); nothing is written to
   disk, and a process started before this plugin loaded has no output to show. A failed start shows the
   **last line**, and **Output** shows the last 200
-- Priority is editable and stored, but **nothing consumes it yet**: the start order is the list order,
-  and the field's own hint says so
+- Priority is editable and stored, but **nothing consumes it yet**: the start order is the list order
+  (drag the row handle, or focus it and press ↑/↓), and the field's own hint says so
 - The install tab reads `https://nodejs.org/dist/index.json` and caches it for ten minutes; installs go
   through nvm. Nothing else leaves the machine
 

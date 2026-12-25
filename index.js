@@ -21,7 +21,7 @@
 
 import {
   adoptRuns, disposeKeeper, inspectProject, migrateEntries, readLauncherState, readNodeCache, readRunLog,
-  refreshAllEntries, rememberNodeCache, removeEntry, saveEntry, setBatchEnabled, startEntry, stopAll, stopEntry,
+  refreshAllEntries, rememberNodeCache, removeEntry, reorderEntries, saveEntry, setBatchEnabled, startEntry, stopAll, stopEntry,
   warmKeeper,
 } from './launcher.js'
 import {
@@ -45,6 +45,7 @@ const ROUTE_LAUNCH_STOP = '/slim-workbench/launch/stop'
 const ROUTE_LAUNCH_INSPECT = '/slim-workbench/launch/inspect'
 const ROUTE_LAUNCH_REFRESH_ALL = '/slim-workbench/launch/refresh-all'
 const ROUTE_LAUNCH_BATCH_ENABLED = '/slim-workbench/launch/batch-enabled'
+const ROUTE_LAUNCH_REORDER = '/slim-workbench/launch/reorder'
 const ROUTE_LAUNCH_LOG = '/slim-workbench/launch/log'
 
 /** Request bodies are one small JSON object; anything larger is hostile. */
@@ -590,6 +591,7 @@ export function apply(ctx, config) {
     postRoute(ROUTE_LAUNCH_SAVE, async (body) => saveEntry(body, launcher()))
     postRoute(ROUTE_LAUNCH_REFRESH_ALL, async () => refreshAllEntries(launcher()))
     postRoute(ROUTE_LAUNCH_BATCH_ENABLED, async (body) => setBatchEnabled(body, launcher()))
+    postRoute(ROUTE_LAUNCH_REORDER, async (body) => reorderEntries(body, launcher()))
     postRoute(ROUTE_LAUNCH_REMOVE, async (body) => removeEntry(body, launcher()))
     postRoute(ROUTE_LAUNCH_START, async (body) => startEntry(body, launcher()))
     postRoute(ROUTE_LAUNCH_STOP, async (body) => stopEntry(body, launcher()))

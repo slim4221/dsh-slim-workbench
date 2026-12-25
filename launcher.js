@@ -1753,6 +1753,50 @@ export function setBatchEnabled(input, context) {
 }
 
 /**
+ * Move entries into the order the user dragged them into.
+ *
+ * `ids` names the rows that moved, in their new order. They fill the slots those rows
+ * already held, so an entry the request did not name keeps its place: a pane sends the
+ * rows of one stack, and reordering the frontend rows must not shuffle the backend ones.
+ * The stored list order is the row order the panel shows and the order a serial batch
+ * start follows, so one write changes both.
+ * @param {unknown} input the request body: `{ ids }`.
+ * @param {{ defaultProjectPath: string, node?: object }} context host-supplied facts.
+ * @returns {Promise<object>} `{ ok: true, state }` or `{ ok: false, code, message }`.
+ */
+export function reorderEntries(input, context) {
+  return serialize(async () => {
+    const raw = input?.ids
+    if (!Array.isArray(raw) || raw.length === 0) {
+      return { ok: false, code: 'invalid-ids', message: 'ids must be a non-empty list' }
+    }
+    const ids = raw.map((value) => firstText(value))
+    if (ids.some((id) => id === undefined)) {
+      return { ok: false, code: 'invalid-id', message: 'every id must be a non-empty string' }
+    }
+    if (new Set(ids).size !== ids.length) {
+      return { ok: false, code: 'duplicate-id', message: 'ids must not repeat' }
+    }
+    const entries = readEntries()
+    const byId = new Map(entries.map((entry) => [entry.id, entry]))
+    for (const id of ids) {
+      if (!byId.has(id)) return { ok: false, code: 'unknown-entry', message: `no launcher has the id ${String(id)}` }
+    }
+    const moving = new Set(ids)
+    let cursor = 0
+    const next = entries.map((entry) => {
+      if (!moving.has(entry.id)) return entry
+      const moved = byId.get(ids[cursor])
+      cursor += 1
+      return moved ?? entry
+    })
+    const changed = next.some((entry, index) => entry.id !== entries[index].id)
+    if (changed) writeEntries(next)
+    return { ok: true, state: await readLauncherState(context) }
+  })
+}
+
+/**
  * Remove one entry, stopping it first when it is running.
  * @param {unknown} input the request body: `{ id }`.
  * @param {{ defaultProjectPath: string, node?: object }} context host-supplied facts.

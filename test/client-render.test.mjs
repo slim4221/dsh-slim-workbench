@@ -179,7 +179,7 @@ test('the panel draws its frame and all three systems', () => {
  * address one slot. The length assertion below makes a reordering fail loudly here
  * instead of quietly seeding the wrong state.
  */
-const HOOK = { data: 0, insp: 7, menu: 9, logTarget: 10, logView: 11, batchOpen: 12, batchRun: 14, total: 15 }
+const HOOK = { data: 0, insp: 7, menu: 9, logTarget: 10, logView: 11, batchOpen: 12, batchRun: 14, drag: 15, total: 16 }
 
 test('an entry row draws its command, state, and actions', () => {
   // Bring the frontend pane up, then hand its data state a ready payload: the row
@@ -247,6 +247,33 @@ test('an entry row draws its command, state, and actions', () => {
   assert.equal(textsOf(buttons[0]).join(''), dictionaries.en.launchStop)
   assert.equal(textsOf(buttons[1]).join(''), dictionaries.en.launchEdit)
   assert.ok(textsOf(buttons[2]).join('').startsWith(dictionaries.en.actionsMore))
+  // The row carries a drag handle, labelled with the row it moves.
+  const grips = elementsWithClass(tree, 'lch-grip')
+  assert.equal(grips.length, 1, 'one drag handle per row')
+  assert.equal(grips[0].props.draggable, true)
+  assert.ok(String(grips[0].props['aria-label']).includes('demo-web'), 'the handle names the row it moves')
+})
+
+test('rows show which one is in hand and where it would land', () => {
+  const launcher = seen.get('LauncherSystem')
+  const state = stateOf(stores, launcher)
+  const first = state[HOOK.data].payload.entries[0]
+  const second = { ...first, id: 'entry-2', name: 'second-web' }
+  const payload = state[HOOK.data].payload
+  state[HOOK.data] = { ...state[HOOK.data], payload: { ...payload, entries: [first, second] } }
+  // Mid-drag: the first row is in hand, over the lower half of the second row.
+  state[HOOK.drag] = { id: first.id, overId: second.id, after: true }
+  const tree = renderPanel()
+  const rows = elementsWithClass(tree, 'lch-trow')
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].props['data-dragging'], 'true', 'the row in hand is marked')
+  assert.equal(rows[0].props['data-drop'], undefined, 'the row in hand is not a drop target')
+  assert.equal(rows[1].props['data-dragging'], undefined)
+  assert.equal(rows[1].props['data-drop'], 'after', 'the row under the pointer says where the drop lands')
+  assert.equal(elementsWithClass(tree, 'lch-grip').length, 2, 'one handle per row')
+  // Back to one row and no drag, for the tests that follow.
+  state[HOOK.drag] = null
+  state[HOOK.data] = { ...state[HOOK.data], payload: { ...payload, entries: [first] } }
 })
 
 test('the editor keeps the priority control', () => {
