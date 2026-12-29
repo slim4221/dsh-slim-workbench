@@ -83,19 +83,39 @@ public static class SlimJail {
     public UIntPtr PeakJobMemoryUsed;
   }
 
-  public static IntPtr Create(int pid) {
-    IntPtr job = CreateJobObject(IntPtr.Zero, null);
-    if (job == IntPtr.Zero) return IntPtr.Zero;
+  /** Fill the flags into a fresh job, or zero them to leave an existing one harmless. */
+  static bool SetKillOnClose(IntPtr job, bool on) {
     ExtendedLimits limits = new ExtendedLimits();
-    // 0x2000 = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    limits.BasicLimitInformation.LimitFlags = 0x2000;
+    limits.BasicLimitInformation.LimitFlags = on ? 0x2000u : 0u;
     int size = Marshal.SizeOf(limits);
     IntPtr block = Marshal.AllocHGlobal(size);
     Marshal.StructureToPtr(limits, block, false);
-    SetInformationJobObject(job, 9, block, (uint)size);
+    bool ok = SetInformationJobObject(job, 9, block, (uint)size);
     Marshal.FreeHGlobal(block);
-    if (!Assign(job, pid)) { CloseHandle(job); return IntPtr.Zero; }
+    return ok;
+  }
+
+  /**
+   * One new job with KILL_ON_JOB_CLOSE and no member yet.
+   *
+   * Members are added one at a time by the caller, deepest first: see Assign.
+   */
+  public static IntPtr NewJob() {
+    IntPtr job = CreateJobObject(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) return IntPtr.Zero;
+    if (!SetKillOnClose(job, true)) { CloseHandle(job); return IntPtr.Zero; }
     return job;
+  }
+
+  /**
+   * Leave a job we could not complete without killing what was put in it.
+   *
+   * Closing a KILL_ON_JOB_CLOSE job terminates its members. When the root could not be
+   * added the job is not the run's to hold, so the flag comes off before the close.
+   */
+  public static void Disarm(IntPtr job) {
+    SetKillOnClose(job, false);
+    CloseHandle(job);
   }
 
   /**
@@ -104,6 +124,12 @@ public static class SlimJail {
    * Membership is inherited at creation, so a process that exists before the assignment
    * is not in the job: a shell that has already spawned its children needs each of them
    * assigned explicitly, or TerminateJobObject reaches the shell alone.
+   *
+   * Order matters when the tree already exists. Windows refuses to put a process into a
+   * job once one of its ancestors is already in that job (AssignProcessToJobObject →
+   * ERROR_ACCESS_DENIED), so descendants must be added before their parents and the root
+   * last. That is why the keeper applies the pids list in the order it is given and adds
+   * the root only after them.
    */
   public static bool Assign(IntPtr job, int pid) {
     // 0x1F0FFF = PROCESS_ALL_ACCESS; fall back to the rights assignment actually needs.
@@ -114,6 +140,7 @@ public static class SlimJail {
     CloseHandle(process);
     return assigned;
   }
+
 }
 '@
 Add-Type -TypeDefinition $native
@@ -130,14 +157,20 @@ while ($true) {
     $key = [string]$message.pid
     switch ([string]$message.op) {
       'jail' {
-        $handle = [SlimJail]::Create([int]$message.pid)
+        $handle = [SlimJail]::NewJob()
         if ($handle -eq [IntPtr]::Zero) { $out.WriteLine('{"op":"jail","ok":false}') }
         else {
-          # The tree already exists by the time this runs, and job membership is inherited
-          # at creation, so every current descendant is assigned explicitly.
+          # The gate has no children yet; an adopted tree already exists and is named here,
+          # deepest first with the root last: a process whose ancestor is already in the
+          # job cannot be added.
           foreach ($extra in $message.pids) { [SlimJail]::Assign($handle, [int]$extra) | Out-Null }
-          $jobs[$key] = $handle
-          $out.WriteLine('{"op":"jail","ok":true}')
+          if ([SlimJail]::Assign($handle, [int]$message.pid)) {
+            $jobs[$key] = $handle
+            $out.WriteLine('{"op":"jail","ok":true}')
+          } else {
+            [SlimJail]::Disarm($handle)
+            $out.WriteLine('{"op":"jail","ok":false}')
+          }
         }
       }
       'release' {
@@ -329,6 +362,9 @@ export class JobKeeper {
 
   /**
    * Put a process and its current descendants into a job.
+   *
+   * `pids` must be ordered deepest first and must not contain the root: a process can no
+   * longer be added to the job once one of its ancestors is in it, so the root goes last.
    * @param {number} pid the process id.
    * @param {Array<number>} [pids] descendants that already exist, to assign explicitly.
    * @returns {Promise<boolean>} whether it is jailed.

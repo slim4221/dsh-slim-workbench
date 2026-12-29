@@ -16,7 +16,7 @@
  */
 
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import net from 'node:net'
 import os from 'node:os'
@@ -833,6 +833,23 @@ async function processTree(root) {
 }
 
 /**
+ * Put an adopted run's existing tree into the keeper's job.
+ *
+ * A fresh run never comes here: its gate is jailed alone before anything exists (see
+ * startEntry). An adopted tree already has children, so they are named explicitly —
+ * deepest first, the root last: Windows refuses to add a process to a job once one of
+ * its ancestors is in it, and a child that existed before its parent joined is not
+ * inherited into the job.
+ * @param {number} pid the root of the adopted tree.
+ * @returns {Promise<boolean>} whether the run is jailed.
+ */
+async function jailTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  const family = await processTree(pid)
+  return keeper.jail(pid, family.slice(1).reverse())
+}
+
+/**
  * Pid and parent for every process on the machine.
  * @returns {Promise<Array<[number, number]> | null>} the pairs, or null when unreadable.
  */
@@ -1584,7 +1601,7 @@ export async function adoptRuns() {
     // Jailing it now makes it ours again: one stop, and it dies with the next host too.
     // An adopted tree already exists, so every process in it is assigned by hand — a job
     // assigned after the fact would hold the root and nothing else.
-    void processTree(pid).then((family) => keeper.jail(pid, family.slice(1)))
+    void jailTree(pid)
     kept.push(record)
     adopted += 1
   }
@@ -1839,6 +1856,28 @@ function onOutput(run, text) {
 }
 
 /**
+ * The gate: a tiny Node program a run starts as, waiting for the Host's go-ahead.
+ *
+ * It exists so that the job can be made before anything the command spawns exists. The
+ * pid is jailed while the gate sits still, then the gate file is written and the gate
+ * starts the real command; every process after that inherits the job at creation.
+ * The command arrives as argv[1], so the record's pid+command check can still read it.
+ */
+const GATE_SOURCE = [
+  "const { existsSync } = require('node:fs')",
+  "const { spawn } = require('node:child_process')",
+  'const gate = process.env.SLIM_WORKBENCH_GATE',
+  'const command = process.argv[1]',
+  'const start = () => {',
+  '  if (!existsSync(gate)) { setTimeout(start, 10); return }',
+  "  const child = spawn(command, { shell: true, stdio: 'inherit', windowsHide: true })",
+  "  child.on('exit', (code, signal) => process.exit(code === null ? (signal ? 1 : 0) : code))",
+  "  child.on('error', () => process.exit(1))",
+  '}',
+  'start()',
+].join('\n')
+
+/**
  * Start one entry's command.
  * @param {unknown} input the request body: `{ id }`.
  * @param {{ defaultProjectPath: string, node?: object }} context host-supplied facts.
@@ -1948,18 +1987,28 @@ export async function startEntry(input, context) {
     readyTimer: null,
     readyBudget: entry.stack === 'backend' ? READY_TIMEOUT_BACKEND_MS : READY_TIMEOUT_MS,
   }
+  // A run starts as the gate (GATE_SOURCE), not as its command: the job has to exist before
+  // anything the command spawns does. The gate is jailed alone, then let through.
+  const gateDirectory = mkdtempSync(path.join(os.tmpdir(), 'slim-workbench-run-'))
+  const gateFile = path.join(gateDirectory, 'go')
+  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
+  const gateRuntime = findProgram('node', env[pathKey] ?? '', env) ?? 'node'
   let child
   try {
-    child = spawn(command, {
+    child = spawn(gateRuntime, ['-e', GATE_SOURCE, command], {
       cwd: entry.projectPath,
-      shell: true,
       windowsHide: true,
       // POSIX: lead a process group so stopping reaches the whole tree (§ terminate).
       // Windows has taskkill /T instead, and ignores this option.
       detached: process.platform !== 'win32',
-      env,
+      env: { ...env, SLIM_WORKBENCH_GATE: gateFile },
     })
   } catch (error) {
+    try {
+      rmSync(gateDirectory, { recursive: true, force: true })
+    } catch {
+      // Temp files only.
+    }
     return {
       ok: false,
       code: 'spawn-failed',
@@ -1975,10 +2024,28 @@ export async function startEntry(input, context) {
   // kills it if this host dies, the record lets the next host recognise it if the job did
   // not exist (macOS, Linux, or a keeper that could not start).
   rememberRunRecord(entry, run)
-  void keeper.jail(run.pid).then((jailed) => {
+  const removeGate = () => {
+    try {
+      rmSync(gateDirectory, { recursive: true, force: true })
+    } catch {
+      // A temp folder that refuses to go is only untidy.
+    }
+  }
+  // Open the gate only after the keeper answered: the run has no child until then, so the
+  // job takes the gate alone and the command inherits it.
+  const openGate = (jailed) => {
     run.jailed = jailed
     if (jailed) appendLog(run.log, `[launcher] job ${run.pid} holds the whole tree\n`)
-  })
+    try {
+      writeFileSync(gateFile, 'go')
+    } catch {
+      // A gate that cannot open leaves a run with no output; its exit is still reported.
+    }
+  }
+  // The gate is the one process to name: it has no child of its own yet (a console host is
+  // the system's, not ours, and must not be listed — a child that joins the job first
+  // would make its parent impossible to add). Everything the gate starts later inherits.
+  void keeper.jail(run.pid).then(openGate, () => { openGate(false) })
 
   child.stdout?.setEncoding('utf8')
   child.stdout?.on('data', (chunk) => { onOutput(run, String(chunk)) })
@@ -1991,6 +2058,7 @@ export async function startEntry(input, context) {
     run.endedAt = Date.now()
     run.code = -1
     forgetRunRecord(id)
+    removeGate()
     if (run.readyTimer !== null) {
       clearInterval(run.readyTimer)
       run.readyTimer = null
@@ -2002,6 +2070,7 @@ export async function startEntry(input, context) {
     run.endedAt = Date.now()
     run.code = code ?? -1
     forgetRunRecord(id)
+    removeGate()
     if (run.readyTimer !== null) {
       clearInterval(run.readyTimer)
       run.readyTimer = null
